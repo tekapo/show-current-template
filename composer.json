@@ -6,14 +6,10 @@
 		"dealerdirect/phpcodesniffer-composer-installer": "*",
 		"phpcompatibility/phpcompatibility-wp": "*",
 		"squizlabs/php_codesniffer": "*",
-		"wp-coding-standards/wpcs": "2.3.0",
-		"wptrt/wpthemereview": "*",
 		"szepeviktor/phpstan-wordpress": "^1.3",
 		"phpunit/phpunit": "^12"
 	},
 	"scripts": {
-		"php-format": "vendor/bin/phpcbf --standard=phpcs.xml.dist --report-summary --report-source",
-		"php-lint": "vendor/bin/phpcs --standard=phpcs.xml.dist",
 		"phpstan": "vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
 		"test": [
 			"@phpstan"
