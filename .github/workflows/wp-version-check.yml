@@ -7,11 +7,14 @@ on:
   workflow_dispatch:
 
 jobs:
-  check-and-test:
+  check:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+    outputs:
+      has_update: ${{ steps.check_update.outputs.has_update }}
+      latest_version: ${{ steps.wp_version.outputs.latest_version }}
+      current_version: ${{ steps.current_tested.outputs.current_version }}
 
     steps:
       - name: Checkout repository
@@ -63,83 +66,127 @@ jobs:
             echo "has_update=false" >> $GITHUB_OUTPUT
           fi
 
+  test:
+    needs: check
+    if: needs.check.outputs.has_update == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # composer.lock の開発ツール (PHPUnit 12) が 8.3 以上を要求する
+        php: ['8.3', '8.4', '8.5']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
       - name: Setup PHP
-        if: steps.check_update.outputs.has_update == 'true'
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # v2.35.5
         with:
-          php-version: '8.3' # composer.lock の開発ツール (PHPUnit 12) が 8.3 以上を要求する
+          php-version: ${{ matrix.php }}
           coverage: none
 
-      - name: Install Dependencies
-        if: steps.check_update.outputs.has_update == 'true'
-        run: composer install --prefer-dist --no-progress
-
-      - name: Run Tests (Success path)
-        id: run_tests
-        if: steps.check_update.outputs.has_update == 'true'
+      - name: Run Tests
+        # bash を明示すると pipefail が有効になり、tee を通しても失敗が伝わる
+        shell: bash
         run: |
-          # テストを実行し、結果をログに保存
-          composer test > test_results.log 2>&1
-          echo "test_passed=true" >> $GITHUB_OUTPUT
-        continue-on-error: true
+          {
+            composer install --prefer-dist --no-progress
+            composer test
+          } 2>&1 | tee test_results.log
+
+      - name: Upload test log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-php-${{ matrix.php }}
+          path: test_results.log
+
+  report:
+    needs: [check, test]
+    # テストが失敗しても実行する
+    if: ${{ !cancelled() && needs.check.outputs.has_update == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Update readme.txt (If test passed)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed == 'true'
+        if: needs.test.result == 'success'
         run: |
-          LATEST="${{ steps.wp_version.outputs.latest_version }}"
-          CURRENT="${{ steps.current_tested.outputs.current_version }}"
+          LATEST="${{ needs.check.outputs.latest_version }}"
+          CURRENT="${{ needs.check.outputs.current_version }}"
           # readme.txtの Tested up to を新しいバージョンに置換
           sed -i "s/Tested up to: $CURRENT/Tested up to: $LATEST/i" readme.txt
-          # 正常時はログ不要なので削除
-          rm -f test_results.log
 
       - name: Create Pull Request (Success)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed == 'true'
+        if: needs.test.result == 'success'
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
-          commit-message: "Update Tested up to for WordPress ${{ steps.wp_version.outputs.latest_version }}"
-          title: "Update Tested up to WordPress ${{ steps.wp_version.outputs.latest_version }}"
+          commit-message: "Update Tested up to for WordPress ${{ needs.check.outputs.latest_version }}"
+          title: "Update Tested up to WordPress ${{ needs.check.outputs.latest_version }}"
           body: |
-            WordPress の新しいバージョン (${{ steps.wp_version.outputs.latest_version }}) がリリースされました。
+            WordPress の新しいバージョン (${{ needs.check.outputs.latest_version }}) がリリースされました。
             自動テスト (`composer test`) をパスしたため、`readme.txt` の `Tested up to` を更新するPRを作成しました。
-          branch: "update/tested-up-to-${{ steps.wp_version.outputs.latest_version }}"
+          branch: "update/tested-up-to-${{ needs.check.outputs.latest_version }}"
           base: main
 
+      - name: Download test logs
+        if: needs.test.result != 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-results-php-*
+          # リポジトリ内に置くと PR に混ざるので、外に展開する
+          path: ${{ runner.temp }}/test-results
+
       - name: Create Failure Log (If test failed)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed != 'true'
+        if: needs.test.result != 'success'
         run: |
           # 失敗時用のディレクトリを作成してエラーログを保存
           mkdir -p .github/wp-version-test-failures
-          mv test_results.log .github/wp-version-test-failures/wp-${{ steps.wp_version.outputs.latest_version }}-failure.log
+          LOG=.github/wp-version-test-failures/wp-${{ needs.check.outputs.latest_version }}-failure.log
+          : > "$LOG"
+          for version in 8.3 8.4 8.5; do
+            echo "===== PHP $version =====" >> "$LOG"
+            cat "$RUNNER_TEMP/test-results/test-results-php-$version/test_results.log" >> "$LOG" 2>/dev/null \
+              || echo "ログがありません。Actions の実行結果を確認してください。" >> "$LOG"
+          done
 
       - name: Create Pull Request (Failure)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed != 'true'
+        if: needs.test.result != 'success'
         uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8.1.1
         with:
-          commit-message: "Test failure log for WordPress ${{ steps.wp_version.outputs.latest_version }}"
-          title: "WordPress ${{ steps.wp_version.outputs.latest_version }} 互換性の確認と修正依頼"
+          commit-message: "Test failure log for WordPress ${{ needs.check.outputs.latest_version }}"
+          title: "WordPress ${{ needs.check.outputs.latest_version }} 互換性の確認と修正依頼"
           body: |
-            WordPress の新しいバージョン (${{ steps.wp_version.outputs.latest_version }}) がリリースされました。
+            WordPress の新しいバージョン (${{ needs.check.outputs.latest_version }}) がリリースされました。
             自動テスト (`composer test`) を実行しましたが、**エラーが発生しました**。
             
             修正作業用のブランチを作成しました。
-            添付のエラーログ (`.github/wp-version-test-failures/wp-${{ steps.wp_version.outputs.latest_version }}-failure.log`) を確認し、このブランチに修正をコミットしてください。
+            添付のエラーログ (`.github/wp-version-test-failures/wp-${{ needs.check.outputs.latest_version }}-failure.log`) を確認し、このブランチに修正をコミットしてください。
             
             修正完了後、すべてのテストがパスすることを確認してからマージしてください。
             また、マージ前に `readme.txt` の `Tested up to:` を手動で更新してください。
-          branch: "fix/wp-compat-${{ steps.wp_version.outputs.latest_version }}"
+          branch: "fix/wp-compat-${{ needs.check.outputs.latest_version }}"
           base: main
 
       - name: Notify Discord (Success)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed == 'true'
+        if: needs.test.result == 'success'
         run: |
           curl -H "Content-Type: application/json" \
-            -d '{"content": "✅ **WP Version Test Passed**\nWordPress **${{ steps.wp_version.outputs.latest_version }}** への自動テストが成功しました。`Tested up to` の更新PRを確認してください。"}' \
+            -d '{"content": "✅ **WP Version Test Passed**\nWordPress **${{ needs.check.outputs.latest_version }}** への自動テストが成功しました。`Tested up to` の更新PRを確認してください。"}' \
             "${{ secrets.DISCORD_WEBHOOK }}"
 
       - name: Notify Discord (Failure)
-        if: steps.check_update.outputs.has_update == 'true' && steps.run_tests.outputs.test_passed != 'true'
+        if: needs.test.result != 'success'
         run: |
-          curl -F 'payload_json={"content": "❌ **WP Version Test Failed**\nWordPress **${{ steps.wp_version.outputs.latest_version }}** への自動テストでエラーが発生しました。エラーログを添付します。"}' \
-            -F "file=@.github/wp-version-test-failures/wp-${{ steps.wp_version.outputs.latest_version }}-failure.log" \
+          curl -F 'payload_json={"content": "❌ **WP Version Test Failed**\nWordPress **${{ needs.check.outputs.latest_version }}** への自動テストでエラーが発生しました。エラーログを添付します。"}' \
+            -F "file=@.github/wp-version-test-failures/wp-${{ needs.check.outputs.latest_version }}-failure.log" \
             "${{ secrets.DISCORD_WEBHOOK }}"
