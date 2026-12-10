@@ -67,7 +67,7 @@ jobs:
         if: steps.check_update.outputs.has_update == 'true'
         uses: shivammathur/setup-php@bf6b4fbd49ca58e4608c9c89fba0b8d90bd2a39f # v2.35.5
         with:
-          php-version: '8.1' # 必要に応じて調整してください
+          php-version: '8.3' # composer.lock の開発ツール (PHPUnit 12) が 8.3 以上を要求する
           coverage: none
 
       - name: Install Dependencies

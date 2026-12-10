@@ -16,7 +16,6 @@ phpunit.xml.dist
 *.code-workspace
 _tests/
 _memo/
-phpstan.neon.dist
 phpcs.xml.dist
 trunk/phpcs.xml.dist
 trunk/phpstan.neon.dist

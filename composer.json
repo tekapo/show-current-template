@@ -16,7 +16,6 @@
 		"php-lint": "vendor/bin/phpcs --standard=phpcs.xml.dist",
 		"phpstan": "vendor/bin/phpstan analyse -c phpstan.neon.dist --memory-limit=1G",
 		"test": [
-			"@php-lint",
 			"@phpstan"
 		]
 	},

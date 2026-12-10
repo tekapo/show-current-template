@@ -4,6 +4,7 @@
 /node_modules
 /sass
 .editorconfig
+phpstan.neon.dist
 composer.json
 composer.lock
 package.json
