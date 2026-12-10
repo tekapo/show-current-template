@@ -12,3 +12,5 @@ package-lock.json
 
 .distignore
 .gitignore
+/e2e
+playwright.config.js
